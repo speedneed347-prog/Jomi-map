@@ -238,6 +238,13 @@ object PdfExporter {
                 canvas.drawText("... and ${result.gpsPoints.size - 8} more GPS corners recorded.", margin, y, paint)
                 y += 11f
             }
+            val centerLat = result.gpsPoints.map { it.latitude }.average()
+            val centerLon = result.gpsPoints.map { it.longitude }.average()
+            val satProofUrl = "https://maps.google.com/?q=${String.format(Locale.US, "%.6f", centerLat)},${String.format(Locale.US, "%.6f", centerLon)}"
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.color = Color.rgb(27, 94, 32)
+            canvas.drawText("Satellite Cadastral Proof: $satProofUrl", margin, y, paint)
+            y += 13f
             y += 4f
         }
 

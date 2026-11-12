@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import android.net.Uri
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.calculator.GpsSurveyCalculator
 import com.example.calculator.PdfExporter
 import com.example.model.*
+import com.example.ui.components.GpsSurveyMapView
 import com.example.ui.components.PolygonCanvasView
 import com.example.viewmodel.LandCalculatorViewModel
 import java.util.Locale
@@ -56,6 +58,8 @@ fun ResultsView(
     val savedSuccessMessage by viewModel.savedSuccessMessage.collectAsState()
 
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showSatelliteProof by remember(result.gpsPoints.size) { mutableStateOf(result.gpsPoints.isNotEmpty()) }
+    var isSatelliteModeInResults by remember { mutableStateOf(true) }
 
     LaunchedEffect(savedSuccessMessage) {
         if (savedSuccessMessage != null) {

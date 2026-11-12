@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -24,14 +25,20 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.calculator.GpsSurveyCalculator
 import com.example.model.AppLanguage
 import com.example.model.GpsSurveyPoint
 import com.example.model.LanguageManager
+import com.example.util.SatelliteSource
+import com.example.util.SatelliteTileHelper
 import java.util.Locale
 import kotlin.math.*
 
@@ -46,8 +53,10 @@ fun GpsSurveyMapView(
     isCompleted: Boolean = false,
     onPointClicked: ((GpsSurveyPoint) -> Unit)? = null
 ) {
-    var scaleMultiplier by remember { mutableStateOf(1.0f) }
+    var scaleMultiplier by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var satelliteSource by remember { mutableStateOf(SatelliteSource.GOOGLE_HYBRID) }
+    var polygonOpacity by remember { mutableFloatStateOf(0.40f) }
 
     // Auto-fit whenever points change
     LaunchedEffect(points.size, isCompleted) {
@@ -55,29 +64,100 @@ fun GpsSurveyMapView(
         panOffset = Offset.Zero
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(340.dp)
+            .height(350.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isSatelliteMode) Color(0xFF1E2621) else Color(0xFFF4F7F2))
+            .background(if (isSatelliteMode) Color(0xFF0F1511) else Color(0xFFF4F7F2))
             .border(
                 1.5.dp,
-                if (isSatelliteMode) Color(0xFF334B35) else Color(0xFFC8D6C5),
+                if (isSatelliteMode) Color(0xFF2E7D32) else Color(0xFFC8D6C5),
                 RoundedCornerShape(16.dp)
             )
             .testTag("gps_survey_map_view")
     ) {
-        // Transform gestures: Pan and pinch-to-zoom
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+
+        // 1. Establish Map Center & Base Zoom Level
+        val allLats = points.map { it.latitude }.toMutableList()
+        val allLons = points.map { it.longitude }.toMutableList()
+        if (currentLocation != null) {
+            allLats.add(currentLocation.latitude)
+            allLons.add(currentLocation.longitude)
+        }
+
+        // Default to Kolkata / WB center if no GPS readings yet
+        val centerLat = if (allLats.isNotEmpty()) allLats.average() else 22.5726
+        val centerLon = if (allLons.isNotEmpty()) allLons.average() else 88.3639
+
+        val minLat = allLats.minOrNull() ?: centerLat
+        val maxLat = allLats.maxOrNull() ?: centerLat
+        val minLon = allLons.minOrNull() ?: centerLon
+        val maxLon = allLons.maxOrNull() ?: centerLon
+
+        val baseZoom = remember(points.size, minLat, maxLat, minLon, maxLon, widthPx, heightPx) {
+            SatelliteTileHelper.computeOptimalZoom(minLat, maxLat, minLon, maxLon, widthPx, heightPx)
+        }
+
+        // 2. Real Live Satellite Aerial Imagery Tiles Layer
+        if (isSatelliteMode) {
+            val visibleTiles = remember(
+                centerLat, centerLon, baseZoom, scaleMultiplier,
+                panOffset, widthPx, heightPx, satelliteSource
+            ) {
+                SatelliteTileHelper.getVisibleTiles(
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    baseZoom = baseZoom,
+                    scaleMultiplier = scaleMultiplier,
+                    panX = panOffset.x,
+                    panY = panOffset.y,
+                    viewWidthPx = widthPx,
+                    viewHeightPx = heightPx,
+                    source = satelliteSource
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            ) {
+                visibleTiles.forEach { tile ->
+                    key("${tile.zoom}_${tile.tileX}_${tile.tileY}_${satelliteSource.name}") {
+                        AsyncImage(
+                            model = tile.url,
+                            contentDescription = "Satellite Tile ${tile.tileX},${tile.tileY}",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier
+                                .offset { IntOffset(tile.screenX.roundToInt(), tile.screenY.roundToInt()) }
+                                .size(with(density) { tile.sizePx.toDp() })
+                        )
+                    }
+                }
+
+                // Subtle vignette for surveyor clarity
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.08f))
+                )
+            }
+        }
+
+        // 3. Interactive Vector Surveyor Layer (Boundary, Pins, Accuracy Halo, Breadcrumbs)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(points.size, isSatelliteMode) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        scaleMultiplier = (scaleMultiplier * zoom).coerceIn(0.4f, 8.0f)
+                        scaleMultiplier = (scaleMultiplier * zoom).coerceIn(0.5f, 5.0f)
                         panOffset = Offset(
-                            x = (panOffset.x + pan.x).coerceIn(-400f * scaleMultiplier, 400f * scaleMultiplier),
-                            y = (panOffset.y + pan.y).coerceIn(-400f * scaleMultiplier, 400f * scaleMultiplier)
+                            x = (panOffset.x + pan.x).coerceIn(-600f, 600f),
+                            y = (panOffset.y + pan.y).coerceIn(-600f, 600f)
                         )
                     }
                 }
@@ -86,56 +166,109 @@ fun GpsSurveyMapView(
                 points = points,
                 currentLocation = currentLocation,
                 isSatelliteMode = isSatelliteMode,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                baseZoom = baseZoom,
                 scaleMultiplier = scaleMultiplier,
                 panOffset = panOffset,
                 isCompleted = isCompleted,
+                polygonOpacity = polygonOpacity,
                 lang = lang
             )
         }
 
-        // Top-left: Map Mode Toggle Button (Satellite vs Cadastral)
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = if (isSatelliteMode) Color(0xDD233027) else Color(0xEEFFFFFF),
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                if (isSatelliteMode) Color(0xFF4A6B4E) else Color(0xFFB0C4AE)
-            ),
+        // 4. Top-Left Map Controls: Satellite Mode & Source Switcher
+        Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(10.dp)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .clickable { onToggleMapMode() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Main Map Mode Toggle (Satellite vs Cadastral)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (isSatelliteMode) Color(0xDD1B2E1F) else Color(0xEEFFFFFF),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.2.dp,
+                    if (isSatelliteMode) Color(0xFF66BB6A) else Color(0xFF2E7D32)
+                ),
+                shadowElevation = 3.dp
             ) {
-                Icon(
-                    imageVector = if (isSatelliteMode) Icons.Default.SatelliteAlt else Icons.Default.Map,
-                    contentDescription = null,
-                    tint = if (isSatelliteMode) Color(0xFF81C784) else Color(0xFF2E7D32),
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isSatelliteMode) {
-                        if (lang == AppLanguage.BENGALI) "স্যাটেলাইট ভিউ" else "Satellite View"
-                    } else {
-                        if (lang == AppLanguage.BENGALI) "ক্যাডাস্ট্রাল ম্যাপ" else "Normal Map"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isSatelliteMode) Color.White else Color(0xFF1B5E20)
-                )
+                Row(
+                    modifier = Modifier
+                        .clickable { onToggleMapMode() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isSatelliteMode) Icons.Default.SatelliteAlt else Icons.Default.Map,
+                        contentDescription = null,
+                        tint = if (isSatelliteMode) Color(0xFF69F0AE) else Color(0xFF2E7D32),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isSatelliteMode) {
+                            if (lang == AppLanguage.BENGALI) "লাইভ স্যাটেলাইট ফটো" else "Live Satellite Photo"
+                        } else {
+                            if (lang == AppLanguage.BENGALI) "ক্যাডাস্ট্রাল ম্যাপ" else "Normal Map"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSatelliteMode) Color.White else Color(0xFF1B5E20)
+                    )
+                }
+            }
+
+            // Satellite Provider Quick Toggle (Google vs ESRI) when in Satellite mode
+            if (isSatelliteMode) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xDD121C14),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFF4CAF50)),
+                    shadowElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable {
+                                satelliteSource = if (satelliteSource == SatelliteSource.GOOGLE_HYBRID) {
+                                    SatelliteSource.ESRI_IMAGERY
+                                } else {
+                                    SatelliteSource.GOOGLE_HYBRID
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Layers,
+                            contentDescription = null,
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (satelliteSource == SatelliteSource.GOOGLE_HYBRID) {
+                                if (lang == AppLanguage.BENGALI) "Google ম্যাপস এরিয়াল" else "Google Satellite"
+                            } else {
+                                if (lang == AppLanguage.BENGALI) "ESRI অর্থোফটো" else "ESRI Aerial"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
 
-        // Top-right: Compass Rose (North Arrow)
+        // 5. Top-Right: Compass Rose (North Arrow)
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (isSatelliteMode) Color(0xDD1B241D) else Color(0xEEFFFFFF),
+            color = if (isSatelliteMode) Color(0xDD1A271C) else Color(0xEEFFFFFF),
             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF81C784)),
+            shadowElevation = 3.dp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(10.dp)
@@ -168,7 +301,7 @@ fun GpsSurveyMapView(
             }
         }
 
-        // Bottom-right: Zoom controls, Recenter, and Fit buttons
+        // 6. Bottom-Right Controls: Zoom Controls and Fit to Plot
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -177,7 +310,7 @@ fun GpsSurveyMapView(
         ) {
             // Zoom In (+)
             SmallFloatingActionButton(
-                onClick = { scaleMultiplier = (scaleMultiplier * 1.35f).coerceAtMost(8.0f) },
+                onClick = { scaleMultiplier = (scaleMultiplier * 1.30f).coerceAtMost(5.0f) },
                 containerColor = if (isSatelliteMode) Color(0xFF2C3E2E) else MaterialTheme.colorScheme.surface,
                 contentColor = if (isSatelliteMode) Color.White else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(36.dp)
@@ -187,7 +320,7 @@ fun GpsSurveyMapView(
 
             // Zoom Out (-)
             SmallFloatingActionButton(
-                onClick = { scaleMultiplier = (scaleMultiplier / 1.35f).coerceAtLeast(0.4f) },
+                onClick = { scaleMultiplier = (scaleMultiplier / 1.30f).coerceAtLeast(0.5f) },
                 containerColor = if (isSatelliteMode) Color(0xFF2C3E2E) else MaterialTheme.colorScheme.surface,
                 contentColor = if (isSatelliteMode) Color.White else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(36.dp)
@@ -209,30 +342,31 @@ fun GpsSurveyMapView(
             }
         }
 
-        // Bottom-left: Corner points counter badge
+        // 7. Bottom-Left: Live Satellite Status / Corners Count Badge
         Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = if (isSatelliteMode) Color(0xCC1A231C) else Color(0xDDFFFFFF),
-            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFF81C784)),
+            shape = RoundedCornerShape(10.dp),
+            color = if (isSatelliteMode) Color(0xDD112014) else Color(0xDDFFFFFF),
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFF66BB6A)),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(10.dp)
         ) {
             val countStr = if (lang == AppLanguage.BENGALI)
-                "${LanguageManager.toBengaliDigits(points.size.toString())} টি কোণ"
+                "${LanguageManager.toBengaliDigits(points.size.toString())} টি কোণ চিহ্নিত"
             else
-                "${points.size} Corners"
+                "${points.size} Corners Marked"
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Default.PinDrop,
-                    contentDescription = null,
-                    tint = Color(0xFF2E7D32),
-                    modifier = Modifier.size(14.dp)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isSatelliteMode) Color(0xFF00E676) else Color(0xFF2E7D32))
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = countStr,
                     style = MaterialTheme.typography.labelSmall,
@@ -248,18 +382,21 @@ private fun DrawScope.drawGpsMapScene(
     points: List<GpsSurveyPoint>,
     currentLocation: Location?,
     isSatelliteMode: Boolean,
+    centerLat: Double,
+    centerLon: Double,
+    baseZoom: Int,
     scaleMultiplier: Float,
     panOffset: Offset,
     isCompleted: Boolean,
+    polygonOpacity: Float,
     lang: AppLanguage
 ) {
     val canvasWidth = size.width
     val canvasHeight = size.height
 
-    // 1. Draw Map Background Texture / Cadastral Grid
-    if (isSatelliteMode) {
-        // Satellite dark aerial grid
-        val gridColor = Color(0x1881C784)
+    // Draw background texture only when not in real satellite mode
+    if (!isSatelliteMode) {
+        val gridColor = Color(0x18000000)
         val step = 32.dp.toPx()
         var gx = 0f
         while (gx < canvasWidth) {
@@ -271,76 +408,22 @@ private fun DrawScope.drawGpsMapScene(
             drawLine(gridColor, Offset(0f, gy), Offset(canvasWidth, gy), 1f)
             gy += step
         }
-    } else {
-        // Cadastral parchment grid
-        val gridColor = Color(0x14000000)
-        val step = 36.dp.toPx()
-        var gx = 0f
-        while (gx < canvasWidth) {
-            drawLine(gridColor, Offset(gx, 0f), Offset(gx, canvasHeight), 1f)
-            gx += step
-        }
-        var gy = 0f
-        while (gy < canvasHeight) {
-            drawLine(gridColor, Offset(0f, gy), Offset(canvasWidth, gy), 1f)
-            gy += step
-        }
     }
 
-    // Collect all lat/lon points including current location to establish bounding box
-    val allLats = points.map { it.latitude }.toMutableList()
-    val allLons = points.map { it.longitude }.toMutableList()
-
-    if (currentLocation != null) {
-        allLats.add(currentLocation.latitude)
-        allLons.add(currentLocation.longitude)
-    }
-
-    if (allLats.isEmpty()) {
-        // Empty state: draw a center surveyor radar pulse
-        drawCircle(
-            color = if (isSatelliteMode) Color(0x3081C784) else Color(0x302E7D32),
-            radius = 48.dp.toPx(),
-            center = Offset(canvasWidth / 2f, canvasHeight / 2f)
-        )
-        return
-    }
-
-    val minLat = allLats.minOrNull() ?: 0.0
-    val maxLat = allLats.maxOrNull() ?: 0.0
-    val minLon = allLons.minOrNull() ?: 0.0
-    val maxLon = allLons.maxOrNull() ?: 0.0
-
-    val centerLat = (minLat + maxLat) / 2.0
-    val centerLon = (minLon + maxLon) / 2.0
-
-    // Metric scaling: 1 deg lat ~ 111,320m, 1 deg lon ~ 111,320 * cos(lat)
-    val metersPerLat = 111320.0
-    val metersPerLon = 111320.0 * cos(Math.toRadians(centerLat))
-
-    val rangeLatMeters = max(15.0, (maxLat - minLat) * metersPerLat)
-    val rangeLonMeters = max(15.0, (maxLon - minLon) * metersPerLon)
-
-    // Base scale in pixels per meter
-    val safeWidth = canvasWidth - 110f
-    val safeHeight = canvasHeight - 110f
-    val baseScale = min(safeWidth / rangeLonMeters, safeHeight / rangeLatMeters).toFloat()
-    val finalScale = baseScale * scaleMultiplier
-
-    val cx = canvasWidth / 2f + panOffset.x
-    val cy = canvasHeight / 2f + panOffset.y
+    val (centerX, centerY) = SatelliteTileHelper.latLonToWorld(centerLat, centerLon, baseZoom)
+    val halfW = canvasWidth / 2f
+    val halfH = canvasHeight / 2f
 
     fun toScreen(lat: Double, lon: Double): Offset {
-        val dxMeters = (lon - centerLon) * metersPerLon
-        val dyMeters = (lat - centerLat) * metersPerLat // +Lat is North (UP)
-        val sx = cx + (dxMeters * finalScale).toFloat()
-        val sy = cy - (dyMeters * finalScale).toFloat() // Invert Y for screen
+        val (wx, wy) = SatelliteTileHelper.latLonToWorld(lat, lon, baseZoom)
+        val sx = halfW + panOffset.x + ((wx - centerX) * scaleMultiplier).toFloat()
+        val sy = halfH + panOffset.y + ((wy - centerY) * scaleMultiplier).toFloat()
         return Offset(sx, sy)
     }
 
     val screenPoints = points.map { toScreen(it.latitude, it.longitude) }
 
-    // 2. Closed Polygon Fill (if completed or >= 3 points)
+    // 1. Draw Closed Polygon Fill (Translucent Neon Emerald over Satellite Image)
     if (points.size >= 3) {
         val polyPath = Path().apply {
             moveTo(screenPoints[0].x, screenPoints[0].y)
@@ -350,171 +433,180 @@ private fun DrawScope.drawGpsMapScene(
             if (isCompleted) close()
         }
 
-        // Cadastral translucent green area fill
+        // Fill polygon
         drawPath(
             path = polyPath,
-            color = if (isSatelliteMode) Color(0x3581C784) else Color(0x352E7D32)
+            color = if (isSatelliteMode) {
+                Color(0xFF00E676).copy(alpha = polygonOpacity) // High-visibility translucent lime
+            } else {
+                Color(0xFF2E7D32).copy(alpha = 0.25f)
+            }
         )
 
-        // Bold boundary line
+        // Glow stroke under boundary
         drawPath(
             path = polyPath,
-            color = if (isSatelliteMode) Color(0xFF81C784) else Color(0xFF1B5E20),
-            style = Stroke(width = 3.5f)
+            color = if (isSatelliteMode) Color(0xFF00E676).copy(alpha = 0.5f) else Color(0x401B5E20),
+            style = Stroke(width = 8.dp.toPx())
         )
-    }
 
-    // 3. Draw lines between points with length tags
-    val nativeCanvas = drawContext.canvas.nativeCanvas
-    val edgeTextPaint = android.graphics.Paint().apply {
-        color = if (isSatelliteMode) android.graphics.Color.WHITE else android.graphics.Color.rgb(33, 33, 33)
-        textSize = 24f
-        isAntiAlias = true
-        isFakeBoldText = true
-        textAlign = android.graphics.Paint.Align.CENTER
-    }
-
-    val edgeBgPaint = android.graphics.Paint().apply {
-        color = if (isSatelliteMode) android.graphics.Color.argb(220, 27, 36, 29) else android.graphics.Color.argb(235, 255, 255, 255)
-        style = android.graphics.Paint.Style.FILL
-        isAntiAlias = true
-    }
-
-    val edgeBorderPaint = android.graphics.Paint().apply {
-        color = if (isSatelliteMode) android.graphics.Color.rgb(129, 199, 132) else android.graphics.Color.rgb(46, 125, 50)
-        style = android.graphics.Paint.Style.STROKE
-        strokeWidth = 1.5f
-        isAntiAlias = true
-    }
-
-    val vertexTextPaint = android.graphics.Paint().apply {
-        color = android.graphics.Color.WHITE
-        textSize = 20f
-        isAntiAlias = true
-        isFakeBoldText = true
-        textAlign = android.graphics.Paint.Align.CENTER
-    }
-
-    val numSegments = if (isCompleted && points.size >= 3) points.size else points.size - 1
-    for (i in 0 until max(0, numSegments)) {
-        val p1 = screenPoints[i]
-        val p2 = screenPoints[(i + 1) % screenPoints.size]
-
-        // Boundary stroke
+        // Sharp boundary stroke
+        drawPath(
+            path = polyPath,
+            color = if (isSatelliteMode) Color(0xFFFFFFFF) else Color(0xFF1B5E20),
+            style = Stroke(width = 3.dp.toPx())
+        )
+    } else if (points.size == 2) {
+        // Line between first two corners
         drawLine(
-            color = if (isSatelliteMode) Color(0xFF81C784) else Color(0xFF1B5E20),
-            start = p1,
-            end = p2,
-            strokeWidth = 3.5f
+            color = if (isSatelliteMode) Color.White else Color(0xFF1B5E20),
+            start = screenPoints[0],
+            end = screenPoints[1],
+            strokeWidth = 3.dp.toPx()
         )
-
-        // Midpoint length pill
-        val pt1 = points[i]
-        val pt2 = points[(i + 1) % points.size]
-        val distM = GpsSurveyCalculator.distanceMeters(pt1.latitude, pt1.longitude, pt2.latitude, pt2.longitude)
-        val distFt = distM * 3.280839895
-
-        val midX = (p1.x + p2.x) / 2f
-        val midY = (p1.y + p2.y) / 2f
-
-        val labelStr = if (lang == AppLanguage.BENGALI)
-            "${LanguageManager.formatNumber(distFt, 1, lang)} ফু (${LanguageManager.formatNumber(distM, 1, lang)} মি)"
-        else
-            "${String.format(Locale.US, "%.1fft", distFt)} (${String.format(Locale.US, "%.1fm", distM)})"
-
-        val textWidth = edgeTextPaint.measureText(labelStr)
-        val rect = android.graphics.RectF(
-            midX - textWidth / 2f - 6f,
-            midY - 18f,
-            midX + textWidth / 2f + 6f,
-            midY + 8f
-        )
-        nativeCanvas.drawRoundRect(rect, 6f, 6f, edgeBgPaint)
-        nativeCanvas.drawRoundRect(rect, 6f, 6f, edgeBorderPaint)
-        nativeCanvas.drawText(labelStr, midX, midY + 1f, edgeTextPaint)
     }
 
-    // 4. Live walking dashed trail from last point to current GPS location
-    if (!isCompleted && points.isNotEmpty() && currentLocation != null) {
-        val lastScreenPt = screenPoints.last()
-        val currScreenPt = toScreen(currentLocation.latitude, currentLocation.longitude)
+    // 2. Segment Distance Labels (Ft & M) with High-Contrast Pill Badges
+    if (points.size >= 2) {
+        val totalSegments = if (isCompleted && points.size >= 3) points.size else points.size - 1
+        for (i in 0 until totalSegments) {
+            val p1 = points[i]
+            val p2 = points[(i + 1) % points.size]
+            val sp1 = screenPoints[i]
+            val sp2 = screenPoints[(i + 1) % points.size]
 
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+            val distMeters = GpsSurveyCalculator.haversineDistance(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+            val distFeet = distMeters * 3.280839895
+
+            val midX = (sp1.x + sp2.x) / 2f
+            val midY = (sp1.y + sp2.y) / 2f
+
+            val labelText = "${String.format(Locale.US, "%.1f", distFeet)}ft (${String.format(Locale.US, "%.1f", distMeters)}m)"
+
+            drawContext.canvas.nativeCanvas.apply {
+                val textPaint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = 26f
+                    typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                    isAntiAlias = true
+                    textAlign = android.graphics.Paint.Align.CENTER
+                }
+                val bgPaint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.argb(220, 20, 30, 22)
+                    style = android.graphics.Paint.Style.FILL
+                    isAntiAlias = true
+                }
+                val borderPaint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.rgb(105, 240, 174)
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = 2f
+                    isAntiAlias = true
+                }
+
+                val textW = textPaint.measureText(labelText)
+                val padX = 14f
+                val padY = 8f
+                val rectF = android.graphics.RectF(
+                    midX - textW / 2f - padX,
+                    midY - 18f - padY,
+                    midX + textW / 2f + padX,
+                    midY + 8f + padY
+                )
+                drawRoundRect(rectF, 12f, 12f, bgPaint)
+                drawRoundRect(rectF, 12f, 12f, borderPaint)
+                drawText(labelText, midX, midY, textPaint)
+            }
+        }
+    }
+
+    // 3. Dynamic Walking Breadcrumb from last marked corner to user's live GPS position
+    if (points.isNotEmpty() && currentLocation != null && !isCompleted) {
+        val lastCorner = screenPoints.last()
+        val userScreen = toScreen(currentLocation.latitude, currentLocation.longitude)
+
+        // Animated dashed walking trace line
         drawLine(
-            color = Color(0xFFFF9800), // Amber walking trace
-            start = lastScreenPt,
-            end = currScreenPt,
-            strokeWidth = 2.5f,
-            pathEffect = dashEffect
+            color = Color(0xFFFFD54F),
+            start = lastCorner,
+            end = userScreen,
+            strokeWidth = 3.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 14f), 0f)
         )
-
-        // Live distance from last point
-        val lastGps = points.last()
-        val liveDistM = GpsSurveyCalculator.distanceMeters(lastGps.latitude, lastGps.longitude, currentLocation.latitude, currentLocation.longitude)
-        val liveDistFt = liveDistM * 3.280839895
-
-        val midX = (lastScreenPt.x + currScreenPt.x) / 2f
-        val midY = (lastScreenPt.y + currScreenPt.y) / 2f
-
-        val liveLabel = if (lang == AppLanguage.BENGALI)
-            "দূরত্ব: ${LanguageManager.formatNumber(liveDistFt, 1, lang)} ফুট"
-        else
-            "Walk: ${String.format(Locale.US, "%.1fft", liveDistFt)}"
-
-        val tw = edgeTextPaint.measureText(liveLabel)
-        val r = android.graphics.RectF(midX - tw / 2f - 6f, midY - 18f, midX + tw / 2f + 6f, midY + 8f)
-        nativeCanvas.drawRoundRect(r, 6f, 6f, edgeBgPaint)
-        nativeCanvas.drawRoundRect(r, 6f, 6f, edgeBorderPaint)
-        nativeCanvas.drawText(liveLabel, midX, midY + 1f, edgeTextPaint)
     }
 
-    // 5. Draw Corner Pins (P1, P2...)
-    screenPoints.forEachIndexed { idx, pt ->
-        // Ring
+    // 4. Draw Corner Pins (P1 Crimson Red, P2+ Teal/Emerald) with High-Contrast Rings
+    screenPoints.forEachIndexed { index, sp ->
+        val isFirst = index == 0
+        val pinColor = if (isFirst) Color(0xFFD32F2F) else Color(0xFF00C853)
+
+        // Outer white ring
         drawCircle(
             color = Color.White,
-            radius = 14f,
-            center = pt
+            radius = 11.dp.toPx(),
+            center = sp
         )
-        // Red for P1 (Starting boundary corner), Teal for subsequent corners
+        // Filled pin circle
         drawCircle(
-            color = if (idx == 0) Color(0xFFD32F2F) else Color(0xFF00796B),
-            radius = 11.5f,
-            center = pt
+            color = pinColor,
+            radius = 9.dp.toPx(),
+            center = sp
         )
 
-        val pNumStr = if (lang == AppLanguage.BENGALI) LanguageManager.toBengaliDigits((idx + 1).toString()) else "${idx + 1}"
-        nativeCanvas.drawText(pNumStr, pt.x, pt.y + 6.5f, vertexTextPaint)
+        // Pin Number Label
+        drawContext.canvas.nativeCanvas.apply {
+            val label = "P${index + 1}"
+            val paint = android.graphics.Paint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 28f
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                isAntiAlias = true
+                textAlign = android.graphics.Paint.Align.LEFT
+            }
+            val bgPaint = android.graphics.Paint().apply {
+                color = android.graphics.Color.argb(230, 10, 15, 10)
+                style = android.graphics.Paint.Style.FILL
+                isAntiAlias = true
+            }
+
+            val tWidth = paint.measureText(label)
+            val pill = android.graphics.RectF(sp.x + 12f, sp.y - 28f, sp.x + 24f + tWidth, sp.y + 6f)
+            drawRoundRect(pill, 8f, 8f, bgPaint)
+            drawText(label, sp.x + 18f, sp.y - 8f, paint)
+        }
     }
 
-    // 6. Draw Current Real-Time GPS User Pin
+    // 5. Draw Live User Location Marker with Pulsating Accuracy Halo
     if (currentLocation != null) {
-        val userPt = toScreen(currentLocation.latitude, currentLocation.longitude)
+        val userPos = toScreen(currentLocation.latitude, currentLocation.longitude)
+        val accMeters = currentLocation.accuracy.coerceAtLeast(1.0f)
+        // Convert accuracy meters to screen pixels
+        val (wx1, _) = SatelliteTileHelper.latLonToWorld(currentLocation.latitude, currentLocation.longitude, baseZoom)
+        val (wx2, _) = SatelliteTileHelper.latLonToWorld(currentLocation.latitude, currentLocation.longitude + (accMeters / 111320.0), baseZoom)
+        val haloRadius = max(18.dp.toPx(), abs(wx2 - wx1).toFloat() * scaleMultiplier)
 
-        // Accuracy radius halo
-        val accuracyPx = (currentLocation.accuracy * finalScale).coerceIn(12f, 90f)
+        // Accuracy Halo
         drawCircle(
-            color = Color(0x302196F3),
-            radius = accuracyPx,
-            center = userPt
+            color = Color(0x352196F3),
+            radius = haloRadius,
+            center = userPos
         )
         drawCircle(
             color = Color(0x802196F3),
-            radius = accuracyPx,
-            center = userPt,
-            style = Stroke(width = 1.5f)
+            radius = haloRadius,
+            center = userPos,
+            style = Stroke(width = 1.5.dp.toPx())
         )
 
-        // Blue position dot with white ring
+        // Live User Position Dot
         drawCircle(
             color = Color.White,
-            radius = 11f,
-            center = userPt
+            radius = 8.dp.toPx(),
+            center = userPos
         )
         drawCircle(
-            color = Color(0xFF1976D2), // Blue surveyor pin
-            radius = 8.5f,
-            center = userPt
+            color = Color(0xFF1976D2),
+            radius = 6.dp.toPx(),
+            center = userPos
         )
     }
 }
