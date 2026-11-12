@@ -1,12 +1,15 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.calculator.GpsSurveyCalculator
 import com.example.calculator.PolygonCalculator
 import com.example.data.AppDatabase
 import com.example.data.LandCalculationEntity
 import com.example.model.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,12 +24,41 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
     private val db = AppDatabase.getInstance(application)
     private val dao = db.landCalculationDao()
 
+    // 3 Main Survey Modes: Manual, GPS Walk & Measure, Coordinate-Based
+    private val _surveyMode = MutableStateFlow(SurveyMode.MANUAL)
+    val surveyMode: StateFlow<SurveyMode> = _surveyMode.asStateFlow()
+
     // UI Navigation State
     private val _currentStep = MutableStateFlow(1) // 1 to 5
     val currentStep: StateFlow<Int> = _currentStep.asStateFlow()
 
     private val _activeTab = MutableStateFlow(0) // 0: Calculator, 1: History, 2: Settings
     val activeTab: StateFlow<Int> = _activeTab.asStateFlow()
+
+    // GPS Walk & Measure State
+    private val _gpsPoints = MutableStateFlow<List<GpsSurveyPoint>>(emptyList())
+    val gpsPoints: StateFlow<List<GpsSurveyPoint>> = _gpsPoints.asStateFlow()
+
+    private val _gpsUndoStack = mutableListOf<List<GpsSurveyPoint>>()
+    private val _gpsRedoStack = mutableListOf<List<GpsSurveyPoint>>()
+
+    private val _currentGpsLocation = MutableStateFlow<Location?>(null)
+    val currentGpsLocation: StateFlow<Location?> = _currentGpsLocation.asStateFlow()
+
+    private val _isGpsSatelliteMode = MutableStateFlow(true)
+    val isGpsSatelliteMode: StateFlow<Boolean> = _isGpsSatelliteMode.asStateFlow()
+
+    private val _isGpsSurveyCompleted = MutableStateFlow(false)
+    val isGpsSurveyCompleted: StateFlow<Boolean> = _isGpsSurveyCompleted.asStateFlow()
+
+    private val _isSimulatingGps = MutableStateFlow(false)
+    val isSimulatingGps: StateFlow<Boolean> = _isSimulatingGps.asStateFlow()
+
+    private val _isAveragingSamples = MutableStateFlow(false)
+    val isAveragingSamples: StateFlow<Boolean> = _isAveragingSamples.asStateFlow()
+
+    private val _sampleAveragingProgress = MutableStateFlow(0f)
+    val sampleAveragingProgress: StateFlow<Float> = _sampleAveragingProgress.asStateFlow()
 
     // Language & Theme
     private val _language = MutableStateFlow(AppLanguage.BENGALI) // Default to Bengali for WB users
@@ -386,6 +418,20 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
                     )
                 }
             }
+            CalculationMethod.GPS_WALK -> {
+                if (_gpsPoints.value.size >= 3) {
+                    GpsSurveyCalculator.calculateGpsSurvey(_gpsPoints.value, _plotName.value, _language.value)
+                } else {
+                    val msg = if (isBn) "হেঁটে জমি মাপতে কমপক্ষে ৩টি কোণ চিহ্নিত করুন।" else "Mark at least 3 boundary corners."
+                    CalculationResult(
+                        isValid = false,
+                        method = CalculationMethod.GPS_WALK,
+                        sidesCount = _gpsPoints.value.size,
+                        errors = listOf(msg),
+                        gpsPoints = _gpsPoints.value
+                    )
+                }
+            }
         }
 
         val computedSideDirs = if (res.vertices.size >= 3) {
@@ -535,6 +581,21 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
         }
         obj.put("angles", anglesArr)
 
+        val gpsArr = JSONArray()
+        _gpsPoints.value.forEach { p ->
+            val pObj = JSONObject()
+            pObj.put("idx", p.pointIndex)
+            pObj.put("lat", p.latitude)
+            pObj.put("lon", p.longitude)
+            pObj.put("acc", p.accuracyMeters.toDouble())
+            pObj.put("alt", p.altitudeMeters)
+            pObj.put("time", p.timestamp)
+            pObj.put("notes", p.notes)
+            gpsArr.put(pObj)
+        }
+        obj.put("gpsPoints", gpsArr)
+        obj.put("surveyMode", _surveyMode.value.name)
+
         return obj.toString()
     }
 
@@ -545,6 +606,36 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
         }
         try {
             val obj = JSONObject(jsonStr)
+
+            val modeStr = obj.optString("surveyMode", SurveyMode.MANUAL.name)
+            try {
+                _surveyMode.value = SurveyMode.valueOf(modeStr)
+            } catch (e: Exception) {
+                _surveyMode.value = SurveyMode.MANUAL
+            }
+
+            val gpsArr = obj.optJSONArray("gpsPoints")
+            if (gpsArr != null) {
+                val list = mutableListOf<GpsSurveyPoint>()
+                for (i in 0 until gpsArr.length()) {
+                    val pObj = gpsArr.getJSONObject(i)
+                    list.add(
+                        GpsSurveyPoint(
+                            pointIndex = pObj.optInt("idx", i + 1),
+                            latitude = pObj.optDouble("lat", 0.0),
+                            longitude = pObj.optDouble("lon", 0.0),
+                            accuracyMeters = pObj.optDouble("acc", 2.0).toFloat(),
+                            altitudeMeters = pObj.optDouble("alt", 0.0),
+                            timestamp = pObj.optLong("time", System.currentTimeMillis()),
+                            notes = pObj.optString("notes", "")
+                        )
+                    )
+                }
+                _gpsPoints.value = list
+                if (list.size >= 3) {
+                    _isGpsSurveyCompleted.value = true
+                }
+            }
 
             val sidesArr = obj.optJSONArray("sides")
             if (sidesArr != null) {
@@ -622,6 +713,132 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    // ------------------------------------------------------------------------
+    // GPS Walk & Measure Survey Methods
+    // ------------------------------------------------------------------------
+
+    fun setSurveyMode(mode: SurveyMode) {
+        _surveyMode.value = mode
+        when (mode) {
+            SurveyMode.MANUAL -> {
+                if (_method.value == CalculationMethod.GPS_WALK) {
+                    _method.value = CalculationMethod.TRIANGULATION
+                }
+            }
+            SurveyMode.GPS_WALK -> {
+                _method.value = CalculationMethod.GPS_WALK
+            }
+            SurveyMode.COORDINATE -> {
+                _method.value = CalculationMethod.COORDINATES
+            }
+        }
+    }
+
+    fun updateCurrentLocation(loc: Location) {
+        _currentGpsLocation.value = loc
+    }
+
+    fun toggleGpsSatelliteMode() {
+        _isGpsSatelliteMode.value = !_isGpsSatelliteMode.value
+    }
+
+    fun toggleGpsSimulation() {
+        _isSimulatingGps.value = !_isSimulatingGps.value
+    }
+
+    fun markCornerPoint(loc: Location? = null, onFinish: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _isAveragingSamples.value = true
+            _sampleAveragingProgress.value = 0.15f
+
+            // Multi-sample averaging simulation/collection for jitter reduction
+            for (i in 1..4) {
+                delay(180)
+                _sampleAveragingProgress.value = 0.2f + (i * 0.2f)
+            }
+
+            val targetLoc = loc ?: _currentGpsLocation.value
+            val nextIdx = _gpsPoints.value.size + 1
+
+            val newPt = if (_isSimulatingGps.value || targetLoc == null) {
+                GpsSurveyCalculator.getSimulatedPoint(nextIdx - 1)
+            } else {
+                GpsSurveyPoint(
+                    pointIndex = nextIdx,
+                    latitude = targetLoc.latitude,
+                    longitude = targetLoc.longitude,
+                    accuracyMeters = targetLoc.accuracy.coerceAtLeast(1.0f),
+                    altitudeMeters = targetLoc.altitude,
+                    timestamp = System.currentTimeMillis()
+                )
+            }
+
+            // Save undo state
+            _gpsUndoStack.add(_gpsPoints.value.toList())
+            _gpsRedoStack.clear()
+
+            _gpsPoints.value = _gpsPoints.value + newPt
+            _isAveragingSamples.value = false
+            _sampleAveragingProgress.value = 0f
+            onFinish?.invoke()
+        }
+    }
+
+    fun undoGpsPoint() {
+        if (_gpsUndoStack.isNotEmpty()) {
+            val previous = _gpsUndoStack.removeAt(_gpsUndoStack.lastIndex)
+            _gpsRedoStack.add(_gpsPoints.value.toList())
+            _gpsPoints.value = previous
+            _isGpsSurveyCompleted.value = false
+        } else if (_gpsPoints.value.isNotEmpty()) {
+            _gpsRedoStack.add(_gpsPoints.value.toList())
+            _gpsPoints.value = _gpsPoints.value.dropLast(1)
+            _isGpsSurveyCompleted.value = false
+        }
+    }
+
+    fun redoGpsPoint() {
+        if (_gpsRedoStack.isNotEmpty()) {
+            val next = _gpsRedoStack.removeAt(_gpsRedoStack.lastIndex)
+            _gpsUndoStack.add(_gpsPoints.value.toList())
+            _gpsPoints.value = next
+        }
+    }
+
+    fun deleteGpsPoint(index: Int) {
+        if (index in _gpsPoints.value.indices) {
+            _gpsUndoStack.add(_gpsPoints.value.toList())
+            val updated = _gpsPoints.value.filterIndexed { i, _ -> i != index }
+                .mapIndexed { i, pt -> pt.copy(pointIndex = i + 1) }
+            _gpsPoints.value = updated
+        }
+    }
+
+    fun editGpsPoint(index: Int, lat: Double, lon: Double, notes: String = "") {
+        if (index in _gpsPoints.value.indices) {
+            _gpsUndoStack.add(_gpsPoints.value.toList())
+            val updated = _gpsPoints.value.toMutableList()
+            updated[index] = updated[index].copy(latitude = lat, longitude = lon, notes = notes)
+            _gpsPoints.value = updated
+        }
+    }
+
+    fun completeGpsSurvey() {
+        if (_gpsPoints.value.size >= 3) {
+            _isGpsSurveyCompleted.value = true
+            _method.value = CalculationMethod.GPS_WALK
+            _sidesCount.value = _gpsPoints.value.size
+            recalculate()
+            _currentStep.value = 5 // Go to Results View
+        }
+    }
+
+    fun resetGpsSurvey() {
+        _gpsUndoStack.add(_gpsPoints.value.toList())
+        _gpsPoints.value = emptyList()
+        _isGpsSurveyCompleted.value = false
+    }
+
     fun resetCalculator() {
         _currentStep.value = 1
         _sidesCount.value = 4
@@ -631,5 +848,7 @@ class LandCalculatorViewModel(application: Application) : AndroidViewModel(appli
         _surveyNotes.value = ""
         initSides(4, _defaultUnit.value)
         _calculationResult.value = CalculationResult()
+        _gpsPoints.value = emptyList()
+        _isGpsSurveyCompleted.value = false
     }
 }

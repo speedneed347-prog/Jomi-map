@@ -2,9 +2,16 @@ package com.example.model
 
 enum class CalculationMethod {
     TRIANGULATION,   // Method C: Side lengths + diagonals
-    COORDINATES,     // Method A: X, Y or GPS coordinates
+    COORDINATES,     // Method A: X, Y coordinates
     ANGLES,          // Method B: Side lengths + interior angles
-    AVERAGE_APPROX   // Fallback average method with prominent warning badge
+    AVERAGE_APPROX,  // Fallback average method with prominent warning badge
+    GPS_WALK         // Real-time GPS Walk & Measure
+}
+
+enum class SurveyMode {
+    MANUAL,          // 1. Manual Land Measurement (3-100 sides, Triangulation, Gawd, Angles)
+    GPS_WALK,        // 2. GPS Walk & Measure (Live field boundary walking)
+    COORDINATE       // 3. Coordinate-Based Measurement (Manual Lat/Lon, X/Y, or imported points)
 }
 
 enum class CompassDirection(
@@ -162,6 +169,24 @@ data class TriangleCalculation(
     val errorMessage: String? = null
 )
 
+data class GpsSurveyPoint(
+    val pointIndex: Int,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float,
+    val altitudeMeters: Double = 0.0,
+    val timestamp: Long = System.currentTimeMillis(),
+    val notes: String = ""
+)
+
+data class GpsSurveySession(
+    val points: List<GpsSurveyPoint> = emptyList(),
+    val isPaused: Boolean = false,
+    val isCompleted: Boolean = false,
+    val startTime: Long = System.currentTimeMillis(),
+    val parcelName: String = ""
+)
+
 data class CalculationResult(
     val areaSqFt: Double = 0.0,
     val perimeterFt: Double = 0.0,
@@ -175,5 +200,6 @@ data class CalculationResult(
     val isValid: Boolean = true,
     val rawSidesFeet: List<Double> = emptyList(),
     val rawDiagonalsFeet: List<Double> = emptyList(),
-    val sideDirections: List<String> = emptyList()
+    val sideDirections: List<String> = emptyList(),
+    val gpsPoints: List<GpsSurveyPoint> = emptyList()
 )

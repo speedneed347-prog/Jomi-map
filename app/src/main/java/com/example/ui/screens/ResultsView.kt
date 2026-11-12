@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.calculator.GpsSurveyCalculator
 import com.example.calculator.PdfExporter
 import com.example.model.*
 import com.example.ui.components.PolygonCanvasView
@@ -218,6 +219,7 @@ fun ResultsView(
                                     CalculationMethod.COORDINATES -> if (lang == AppLanguage.BENGALI) "স্থানাঙ্ক ও সুলেস সূত্র" else "Shoelace formula from vertex coordinates"
                                     CalculationMethod.ANGLES -> if (lang == AppLanguage.BENGALI) "বাহু ও কোণ দিয়ে জ্যামিতিক পুনর্গঠন" else "Polygon reconstruction from angles and side lengths"
                                     CalculationMethod.AVERAGE_APPROX -> strings.methodAverageNotice
+                                    CalculationMethod.GPS_WALK -> if (lang == AppLanguage.BENGALI) "হেঁটে GPS সীমানা জরিপ (WGS84 Geodesic)" else "GPS Walk & Measure (WGS84 Geodesic)"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isExact) Color(0xFF2E7D32) else Color(0xFFBF360C)
@@ -528,6 +530,94 @@ fun ResultsView(
                 }
             }
 
+            // GPS Corner Waypoints Card (if GPS survey mode used)
+            if (result.gpsPoints.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().testTag("gps_waypoints_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.GpsFixed,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = if (lang == AppLanguage.BENGALI) "GPS শীর্ষবিন্দু ও স্থানাঙ্ক বিবরণী" else "GPS Boundary Corners (WGS84)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val avgAcc = result.gpsPoints.map { it.accuracyMeters }.average()
+                                    Text(
+                                        text = if (lang == AppLanguage.BENGALI)
+                                            "গড় স্যাটেলাইট যথার্থতা: ±${String.format(Locale.US, "%.1f", avgAcc)} মিটার"
+                                        else
+                                            "Average Satellite Accuracy: ±${String.format(Locale.US, "%.1f", avgAcc)}m",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            result.gpsPoints.forEachIndexed { idx, pt ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (idx == 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = "P${pt.pointIndex}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (idx == 0) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Lat: ${String.format(Locale.US, "%.6f", pt.latitude)}, Lon: ${String.format(Locale.US, "%.6f", pt.longitude)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = "±${String.format(Locale.US, "%.1f", pt.accuracyMeters)}m",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 5. Multi-Unit All Values Card Grid
             item {
                 Text(
@@ -668,6 +758,48 @@ fun ResultsView(
                         Text(strings.share)
                     }
                 }
+
+                    // GPS Export Row (CSV & GeoJSON for GIS)
+                    if (result.gpsPoints.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val csvContent = GpsSurveyCalculator.exportToCsv(result.gpsPoints, plotName, result.areaSqFt)
+                                    val sendIntent = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        putExtra(Intent.EXTRA_TEXT, csvContent)
+                                        type = "text/csv"
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share GPS Waypoints CSV"))
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp).testTag("export_csv_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (lang == AppLanguage.BENGALI) "CSV রপ্তানি" else "Export CSV", fontSize = 12.sp)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val geoJsonContent = GpsSurveyCalculator.exportToGeoJson(result.gpsPoints, plotName)
+                                    val sendIntent = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        putExtra(Intent.EXTRA_TEXT, geoJsonContent)
+                                        type = "application/geo+json"
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share GeoJSON Polygon"))
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp).testTag("export_geojson_button")
+                            ) {
+                                Icon(Icons.Default.ShareLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (lang == AppLanguage.BENGALI) "GeoJSON শেয়ার" else "GeoJSON GIS", fontSize = 12.sp)
+                            }
+                        }
+                    }
 
                 TextButton(
                     onClick = onBackToInputs,

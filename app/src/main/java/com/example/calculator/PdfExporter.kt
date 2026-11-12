@@ -76,6 +76,7 @@ object PdfExporter {
             CalculationMethod.COORDINATES -> "Coordinates (Shoelace / GPS)"
             CalculationMethod.ANGLES -> "Side Lengths + Angles"
             CalculationMethod.AVERAGE_APPROX -> "Surveyor Average (Gawd Approx)"
+            CalculationMethod.GPS_WALK -> "GPS Walk & Measure (WGS84 Geodesic)"
         }
         canvas.drawText("Method: $methodLabel", 350f, y + 40f, paint)
         val accuracyLabel = if (result.isExact) "EXACT GEOMETRIC" else "APPROXIMATE"
@@ -214,6 +215,30 @@ object PdfExporter {
             }
             if (sideCol == 1) sideY += 13f
             y = max(y + 14f, sideY + 6f)
+        }
+
+        if (result.gpsPoints.isNotEmpty() && y < 730f) {
+            paint.color = Color.BLACK
+            paint.textSize = 10f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("GPS CORNER WAYPOINTS (WGS84 FIELD READINGS):", margin, y, paint)
+            y += 13f
+
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            paint.textSize = 8.5f
+            result.gpsPoints.take(8).forEach { pt ->
+                if (y < 740f) {
+                    val acc = String.format(Locale.US, "±%.1fm", pt.accuracyMeters)
+                    val ptStr = "P${pt.pointIndex}: Lat ${String.format(Locale.US, "%.6f", pt.latitude)}, Lon ${String.format(Locale.US, "%.6f", pt.longitude)} ($acc)"
+                    canvas.drawText(ptStr, margin, y, paint)
+                    y += 11f
+                }
+            }
+            if (result.gpsPoints.size > 8) {
+                canvas.drawText("... and ${result.gpsPoints.size - 8} more GPS corners recorded.", margin, y, paint)
+                y += 11f
+            }
+            y += 4f
         }
 
         y += 10f

@@ -27,7 +27,7 @@ import com.example.model.*
 import com.example.ui.components.GpsCaptureDialog
 import com.example.viewmodel.LandCalculatorViewModel
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CalculatorScreen(
     viewModel: LandCalculatorViewModel,
@@ -47,70 +47,168 @@ fun CalculatorScreen(
     val strings = AppStrings(lang)
     var gpsCaptureVertexIndex by remember { mutableStateOf<Int?>(null) }
 
+    val surveyMode by viewModel.surveyMode.collectAsState()
+    val isBn = lang == AppLanguage.BENGALI
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Step progress header
-        StepProgressIndicator(
-            currentStep = currentStep,
-            lang = lang,
-            onStepClicked = { step -> viewModel.setStep(step) }
-        )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        Box(modifier = Modifier.weight(1f)) {
-            when (currentStep) {
-                1 -> Step1SidesCount(
-                    sidesCount = sidesCount,
-                    lang = lang,
-                    onSidesCountChange = { viewModel.setSidesCount(it) },
-                    onNext = { viewModel.setStep(2) }
-                )
-                2 -> Step2SideLengths(
-                    sides = sides,
-                    defaultUnit = defaultUnit,
-                    lang = lang,
-                    onUpdateSide = { idx, text, u -> viewModel.updateSide(idx, text, u) },
-                    onUpdateSideDirection = { idx, dir -> viewModel.updateSideDirection(idx, dir) },
-                    onSetDefaultUnit = { viewModel.setDefaultUnit(it) },
-                    onAddSide = { viewModel.addSide() },
-                    onRemoveSide = { viewModel.removeSide() },
-                    onNext = { viewModel.setStep(3) },
-                    onBack = { viewModel.setStep(1) }
-                )
-                3 -> Step3SelectMethod(
-                    selectedMethod = method,
-                    sidesCount = sidesCount,
-                    lang = lang,
-                    onSelectMethod = { viewModel.setCalculationMethod(it) },
-                    onNext = {
-                        if (method == CalculationMethod.AVERAGE_APPROX) {
-                            viewModel.setStep(5) // Direct to results for Gawd method
-                        } else {
-                            viewModel.setStep(4)
+        // Mode Selector: Manual | GPS Walk & Measure | Coordinate
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            PrimaryTabRow(
+                selectedTabIndex = when (surveyMode) {
+                    SurveyMode.MANUAL -> 0
+                    SurveyMode.GPS_WALK -> 1
+                    SurveyMode.COORDINATE -> 2
+                },
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary
+            ) {
+                Tab(
+                    selected = surveyMode == SurveyMode.MANUAL,
+                    onClick = {
+                        viewModel.setSurveyMode(SurveyMode.MANUAL)
+                    },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Straighten, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isBn) "হাতে বাহু পরিমাপ" else "Manual", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     },
-                    onBack = { viewModel.setStep(2) }
+                    modifier = Modifier.testTag("survey_mode_manual_tab")
                 )
-                4 -> Step4GeometryDetails(
-                    method = method,
-                    sidesCount = sidesCount,
-                    diagonals = diagonals,
-                    coordinates = coordinates,
-                    angles = angles,
-                    defaultUnit = defaultUnit,
+                Tab(
+                    selected = surveyMode == SurveyMode.GPS_WALK,
+                    onClick = {
+                        viewModel.setSurveyMode(SurveyMode.GPS_WALK)
+                    },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.DirectionsWalk, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isBn) "হেঁটে GPS" else "GPS Walk", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    modifier = Modifier.testTag("survey_mode_gps_walk_tab")
+                )
+                Tab(
+                    selected = surveyMode == SurveyMode.COORDINATE,
+                    onClick = {
+                        viewModel.setSurveyMode(SurveyMode.COORDINATE)
+                    },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isBn) "স্থানাঙ্ক / দাগ" else "Coordinates", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    modifier = Modifier.testTag("survey_mode_coordinate_tab")
+                )
+            }
+        }
+
+        when (surveyMode) {
+            SurveyMode.GPS_WALK -> {
+                if (currentStep == 5) {
+                    ResultsView(
+                        viewModel = viewModel,
+                        lang = lang,
+                        onBackToInputs = { viewModel.setStep(1) }
+                    )
+                } else {
+                    GpsWalkMeasureScreen(
+                        viewModel = viewModel,
+                        lang = lang,
+                        onViewFullResults = { viewModel.setStep(5) }
+                    )
+                }
+            }
+            SurveyMode.COORDINATE -> {
+                if (currentStep == 5) {
+                    ResultsView(
+                        viewModel = viewModel,
+                        lang = lang,
+                        onBackToInputs = { viewModel.setStep(1) }
+                    )
+                } else {
+                    CoordinateMeasureScreen(
+                        viewModel = viewModel,
+                        lang = lang,
+                        onCalculate = { viewModel.setStep(5) }
+                    )
+                }
+            }
+            SurveyMode.MANUAL -> {
+                // Step progress header
+                StepProgressIndicator(
+                    currentStep = currentStep,
                     lang = lang,
-                    onUpdateDiagonal = { idx, text, u -> viewModel.updateDiagonal(idx, text, u) },
-                    onUpdateCoordinate = { idx, x, y, u -> viewModel.updateCoordinate(idx, x, y, u) },
-                    onUpdateAngle = { idx, text -> viewModel.updateAngle(idx, text) },
-                    onRequestGps = { idx -> gpsCaptureVertexIndex = idx },
-                    onNext = { viewModel.setStep(5) },
-                    onBack = { viewModel.setStep(3) }
+                    onStepClicked = { step -> viewModel.setStep(step) }
                 )
-                5 -> ResultsView(
-                    viewModel = viewModel,
-                    lang = lang,
-                    onBackToInputs = { viewModel.setStep(2) }
-                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Box(modifier = Modifier.weight(1f)) {
+                    when (currentStep) {
+                        1 -> Step1SidesCount(
+                            sidesCount = sidesCount,
+                            lang = lang,
+                            onSidesCountChange = { viewModel.setSidesCount(it) },
+                            onNext = { viewModel.setStep(2) }
+                        )
+                        2 -> Step2SideLengths(
+                            sides = sides,
+                            defaultUnit = defaultUnit,
+                            lang = lang,
+                            onUpdateSide = { idx, text, u -> viewModel.updateSide(idx, text, u) },
+                            onUpdateSideDirection = { idx, dir -> viewModel.updateSideDirection(idx, dir) },
+                            onSetDefaultUnit = { viewModel.setDefaultUnit(it) },
+                            onAddSide = { viewModel.addSide() },
+                            onRemoveSide = { viewModel.removeSide() },
+                            onNext = { viewModel.setStep(3) },
+                            onBack = { viewModel.setStep(1) }
+                        )
+                        3 -> Step3SelectMethod(
+                            selectedMethod = method,
+                            sidesCount = sidesCount,
+                            lang = lang,
+                            onSelectMethod = { viewModel.setCalculationMethod(it) },
+                            onNext = {
+                                if (method == CalculationMethod.AVERAGE_APPROX) {
+                                    viewModel.setStep(5) // Direct to results for Gawd method
+                                } else {
+                                    viewModel.setStep(4)
+                                }
+                            },
+                            onBack = { viewModel.setStep(2) }
+                        )
+                        4 -> Step4GeometryDetails(
+                            method = method,
+                            sidesCount = sidesCount,
+                            diagonals = diagonals,
+                            coordinates = coordinates,
+                            angles = angles,
+                            defaultUnit = defaultUnit,
+                            lang = lang,
+                            onUpdateDiagonal = { idx, text, u -> viewModel.updateDiagonal(idx, text, u) },
+                            onUpdateCoordinate = { idx, x, y, u -> viewModel.updateCoordinate(idx, x, y, u) },
+                            onUpdateAngle = { idx, text -> viewModel.updateAngle(idx, text) },
+                            onRequestGps = { idx -> gpsCaptureVertexIndex = idx },
+                            onNext = { viewModel.setStep(5) },
+                            onBack = { viewModel.setStep(3) }
+                        )
+                        5 -> ResultsView(
+                            viewModel = viewModel,
+                            lang = lang,
+                            onBackToInputs = { viewModel.setStep(2) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -1053,6 +1151,15 @@ private fun Step4GeometryDetails(
                         text = strings.methodAverageNotice,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            CalculationMethod.GPS_WALK -> {
+                item {
+                    Text(
+                        text = if (lang == AppLanguage.BENGALI) "হেঁটে GPS সীমানা পরিমাপ মোড সক্রিয়।" else "GPS Walk & Measure mode active.",
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }

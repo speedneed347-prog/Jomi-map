@@ -1,6 +1,6 @@
 {
-  "name": "JomiPorimap - Land Area Calculator",
-  "description": "Universal irregular land area calculator and surveyor for West Bengal with multi-unit conversions (Bigha, Katha, Decimal, Acre).",
+  "name": "JomiPorimap",
+  "description": "Universal irregular land area calculator and GPS walk & measure land surveyor for West Bengal.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

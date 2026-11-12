@@ -104,4 +104,32 @@ class ExampleUnitTest {
         assertTrue(side.isValid)
         assertEquals(100.0, side.lengthInFeet, 0.001)
     }
+
+    @Test
+    fun testGpsSurveyCalculation() {
+        val simPts = listOf(
+            com.example.calculator.GpsSurveyCalculator.getSimulatedPoint(0),
+            com.example.calculator.GpsSurveyCalculator.getSimulatedPoint(1),
+            com.example.calculator.GpsSurveyCalculator.getSimulatedPoint(2),
+            com.example.calculator.GpsSurveyCalculator.getSimulatedPoint(3)
+        )
+        val res = com.example.calculator.GpsSurveyCalculator.calculateGpsSurvey(
+            simPts,
+            "Test Plot",
+            AppLanguage.BENGALI
+        )
+        assertTrue(res.isValid)
+        assertEquals(4, res.sidesCount)
+        assertTrue(res.areaSqFt > 0.0)
+        assertTrue(res.perimeterFt > 0.0)
+        assertEquals(CalculationMethod.GPS_WALK, res.method)
+
+        val csv = com.example.calculator.GpsSurveyCalculator.exportToCsv(simPts, "Test Plot", res.areaSqFt)
+        assertTrue(csv.contains("Latitude"))
+        assertTrue(csv.contains("P1"))
+
+        val geoJson = com.example.calculator.GpsSurveyCalculator.exportToGeoJson(simPts, "Test Plot")
+        assertTrue(geoJson.contains("FeatureCollection"))
+        assertTrue(geoJson.contains("Polygon"))
+    }
 }
